@@ -2,6 +2,7 @@ import os, json, requests, subprocess, sys, threading, asyncio, io
 from flask import Flask, render_template, request, jsonify, send_from_directory, Response
 from werkzeug.utils import secure_filename
 import database as db
+from urllib.parse import urlsplit
 
 def start_mt5_bridge():
     """Launch the MT5 bridge as a background subprocess if not already running."""
@@ -15,8 +16,6 @@ def start_mt5_bridge():
         [sys.executable, bridge_path],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
     )
-
-threading.Thread(target=start_mt5_bridge, daemon=True).start()
 
 FRONTEND_DIST = os.path.join(os.path.dirname(__file__), "frontend", "dist")
 app = Flask(__name__)
@@ -32,6 +31,38 @@ def demo_block():
     return jsonify({"error": "Read-only demo — download the app locally to add your own trades.", "demo": True}), 403
 
 MT5_BRIDGE = "http://127.0.0.1:5001"
+
+# ── Who may talk to the app ───────────────────────────────────────────────────
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+def bind_host():
+    """Only this computer by default. The app has no login, so opening it up is opt-in."""
+    return os.environ.get("MLT_HOST", "127.0.0.1")
+
+@app.before_request
+def refuse_other_websites():
+    # A website can point its own domain at 127.0.0.1, so check the name too.
+    if bind_host() in LOCAL_HOSTS and urlsplit(f"//{request.host}").hostname not in LOCAL_HOSTS:
+        return jsonify({"error": "Unknown host"}), 403
+    origin = request.headers.get("Origin")
+    if request.method not in ("GET", "HEAD", "OPTIONS") and origin and urlsplit(origin).netloc != request.host:
+        return jsonify({"error": "Cross-site request refused"}), 403
+
+@app.errorhandler(db.UnknownField)
+def unknown_field(e):
+    return jsonify({"error": str(e)}), 400
+
+def remove_upload(filename):
+    """Delete an uploaded image. Never touches anything outside the uploads folder."""
+    name = secure_filename(filename or "")
+    path = os.path.join(app.config["UPLOAD_FOLDER"], name)
+    if name and os.path.isfile(path):
+        os.remove(path)
+
+def remove_trade_images(trade):
+    for field in ["chart_images", "dxy_chart_images"]:
+        for img in json.loads(trade.get(field) or "[]"):
+            remove_upload(img.get("filename") if isinstance(img, dict) else img)
 
 # ── Serve React SPA ───────────────────────────────────────────────────────────
 @app.route("/", defaults={"path": ""})
@@ -108,13 +139,7 @@ def permanent_delete(tid):
     if DEMO_MODE: return demo_block()
     t = db.get_trade(tid)  # get_trade reads by id regardless of deleted_at
     if t:
-        for field in ["chart_images", "dxy_chart_images"]:
-            imgs = json.loads(t.get(field) or "[]")
-            for img in imgs:
-                fname_str = img.get("filename") if isinstance(img, dict) else img
-                if not fname_str: continue
-                fpath = os.path.join(app.config["UPLOAD_FOLDER"], fname_str)
-                if os.path.exists(fpath): os.remove(fpath)
+        remove_trade_images(t)
     db.permanent_delete_trade(tid)
     return jsonify({"success": True})
 
@@ -123,13 +148,7 @@ def empty_trash():
     if DEMO_MODE: return demo_block()
     trashed = db.get_trash()
     for t in trashed:
-        for field in ["chart_images", "dxy_chart_images"]:
-            imgs = json.loads(t.get(field) or "[]")
-            for img in imgs:
-                fname_str = img.get("filename") if isinstance(img, dict) else img
-                if not fname_str: continue
-                fpath = os.path.join(app.config["UPLOAD_FOLDER"], fname_str)
-                if os.path.exists(fpath): os.remove(fpath)
+        remove_trade_images(t)
         db.permanent_delete_trade(t["id"])
     return jsonify({"success": True, "deleted": len(trashed)})
 
@@ -183,11 +202,9 @@ def upload_image():
 
 @app.route("/api/upload/delete", methods=["POST"])
 def delete_image():
+    if DEMO_MODE: return demo_block()
     data = request.get_json()
-    fname = secure_filename(data.get("filename", ""))
-    fpath = os.path.join(app.config["UPLOAD_FOLDER"], fname)
-    if os.path.exists(fpath):
-        os.remove(fpath)
+    remove_upload(data.get("filename"))
     return jsonify({"success": True})
 
 # ── MT5 Bridge Proxy ──────────────────────────────────────────────────────────
@@ -222,18 +239,22 @@ def live_stats(): return jsonify(mt5_get("/stats"))
 
 @app.route("/api/live/connect", methods=["POST"])
 def live_connect():
+    if DEMO_MODE: return demo_block()
     data = request.get_json()
     result = mt5_post("/connect", data)
     return jsonify(result)
 
 @app.route("/api/live/disconnect", methods=["POST"])
 def live_disconnect():
+    if DEMO_MODE: return demo_block()
     result = mt5_post("/disconnect", {})
     return jsonify(result)
 
 if __name__ == "__main__":
+    port = int(os.environ.get("PORT", "5000"))
+    threading.Thread(target=start_mt5_bridge, daemon=True).start()
     print("\n  ╔═══════════════════════════════╗")
     print("  ║   MLT JOURNAL  v2.0          ║")
-    print("  ║   http://localhost:5000        ║")
+    print(f"  ║   http://localhost:{port:<12}║")
     print("  ╚═══════════════════════════════╝\n")
-    app.run(debug=False, port=5000, host="0.0.0.0")
+    app.run(debug=False, port=port, host=bind_host())

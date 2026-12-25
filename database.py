@@ -146,8 +146,21 @@ def init_db():
     conn.close()
 
 
+class UnknownField(ValueError):
+    """A field name that isn't a column. Names go into the SQL text, so they must be known."""
+
+
+def check_fields(conn, names):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(trades)")}
+    unknown = sorted(set(names) - columns)
+    if unknown:
+        conn.close()
+        raise UnknownField(f"Unknown field: {', '.join(unknown)}")
+
+
 def save_trade(data):
     conn = get_conn()
+    check_fields(conn, data)
     cols = ", ".join(data.keys())
     placeholders = ", ".join(["?" for _ in data])
     cur = conn.execute(
@@ -162,6 +175,7 @@ def save_trade(data):
 
 def update_trade(tid, data):
     conn = get_conn()
+    check_fields(conn, data)
     sets = ", ".join([f"{k}=?" for k in data.keys()])
     conn.execute(
         f"UPDATE trades SET {sets} WHERE id=?",
@@ -214,6 +228,7 @@ def get_all_trades(filters=None):
     query = "SELECT * FROM trades WHERE deleted_at IS NULL"
     vals = []
     if filters:
+        check_fields(conn, filters)
         for k, v in filters.items():
             if v and v != "all":
                 if k in ["trade_confluences", "conditions", "confluence_tags"]:

@@ -196,7 +196,7 @@ export default function LivePage() {
               {connecting ? 'Connecting...' : 'Connect Account'}
             </button>
           </form>
-          <div className="cf-note">// credentials are stored locally on this machine only</div>
+          <div className="cf-note">// your password is never saved to disk</div>
         </div>
       )}
 

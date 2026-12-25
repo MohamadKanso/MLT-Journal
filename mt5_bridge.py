@@ -6,22 +6,33 @@ Supports login with credentials via POST /connect
 import json, os
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from datetime import datetime, timedelta
-from urllib.parse import urlparse, parse_qs
+from urllib.parse import urlsplit
 
-# Persist credentials across requests
+# The login and server are remembered on disk. The password never is: it stays in
+# memory while the bridge runs, and after a restart MT5 uses the one saved in its
+# own terminal.
+_session = {}
 CREDS_FILE = os.path.join(os.path.dirname(__file__), "data", ".mt5_creds.json")
 
 def load_creds():
     try:
         with open(CREDS_FILE) as f:
-            return json.load(f)
-    except:
+            creds = json.load(f)
+    except (OSError, ValueError):
         return {}
+    if "password" in creds:  # written by an older version
+        save_creds(creds)
+    return {k: creds.get(k) for k in ("login", "server")}
 
 def save_creds(creds):
     os.makedirs(os.path.dirname(CREDS_FILE), exist_ok=True)
     with open(CREDS_FILE, "w") as f:
-        json.dump(creds, f)
+        json.dump({"login": creds.get("login"), "server": creds.get("server")}, f)
+
+def forget_creds():
+    _session.clear()
+    if os.path.exists(CREDS_FILE):
+        os.remove(CREDS_FILE)
 
 try:
     import MetaTrader5 as mt5
@@ -38,21 +49,24 @@ def connect(login=None, password=None, server=None):
         _last_error = "MetaTrader5 Python package not installed. Run: pip install MetaTrader5"
         return False, _last_error
 
-    creds = load_creds()
-    login    = login    or creds.get("login")
-    password = password or creds.get("password")
-    server   = server   or creds.get("server")
+    if not login:  # reconnecting to the remembered account
+        creds = _session or load_creds()
+        login, password, server = creds.get("login"), creds.get("password"), creds.get("server")
 
     if not login:
         _last_error = "No credentials provided"
         return False, _last_error
 
-    if not mt5.initialize(login=int(login), password=str(password), server=str(server)):
+    account = {"login": int(login), "server": str(server)}
+    if password:
+        account["password"] = str(password)
+    if not mt5.initialize(**account):
         _last_error = f"MT5 init failed: {mt5.last_error()}"
         _connected = False
         return False, _last_error
 
-    save_creds({"login": login, "password": password, "server": server})
+    _session.update(login=login, password=password, server=server)
+    save_creds(_session)
     _connected = True
     _last_error = ""
     return True, "Connected"
@@ -222,20 +236,19 @@ class Handler(BaseHTTPRequestHandler):
         body = json.dumps(data).encode()
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
         self.wfile.write(body)
 
-    def do_OPTIONS(self):
-        self.send_response(200)
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.end_headers()
+    def refused(self):
+        """Only the journal's own server may call the bridge, never a web page."""
+        host = urlsplit(f"//{self.headers.get('Host', '')}").hostname
+        if self.headers.get("Origin") or host not in ("127.0.0.1", "localhost"):
+            self.send_json({"error": "forbidden"}, 403)
+            return True
+        return False
 
     def do_GET(self):
+        if self.refused(): return
         path = self.path.split("?")[0]
         routes = {
             "/status":    get_connection_status,
@@ -251,6 +264,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
+        if self.refused(): return
         length = int(self.headers.get("Content-Length", 0))
         body = json.loads(self.rfile.read(length)) if length else {}
 
@@ -266,6 +280,7 @@ class Handler(BaseHTTPRequestHandler):
             if MT5_AVAILABLE:
                 mt5.shutdown()
             _connected = False
+            forget_creds()
             self.send_json({"success": True})
         else:
             self.send_json({"error": "not found"}, 404)
