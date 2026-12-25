@@ -30,6 +30,10 @@ Then open **http://localhost:5000** in your browser.
 
 Your data is stored in `data/journal.db` (SQLite, local only).
 
+The app has no login, so it only accepts connections from your own computer. Setting `MLT_HOST=0.0.0.0` opens it to everyone on your network.
+
+**Changed the frontend?** Rebuild it with `cd frontend && npm ci && npm run build`. **Run the tests** with `pip install pytest && python -m pytest`.
+
 ---
 
 ## Features
@@ -39,7 +43,7 @@ Your data is stored in `data/journal.db` (SQLite, local only).
 - **Analytics** — RR distribution, performance DNA, edge analysis
 - **Backtest Log** — separate view for strategy backtesting
 - **Trash** — soft-delete with restore
-- **MT5 Bridge** — optional live account data from MetaTrader 5 (Windows only)
+- **MT5 Bridge** — optional live account data from MetaTrader 5 (Windows only). Your MT5 password is never saved to disk
 
 ---
 

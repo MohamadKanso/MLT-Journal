@@ -10,6 +10,7 @@ ENV/
 build/
 develop-eggs/
 dist/
+!frontend/dist/
 downloads/
 eggs/
 .eggs/
@@ -24,6 +25,8 @@ wheels/
 *.egg
 
 # Database
+data/
+static/uploads/
 data/*.db
 data/*.db-journal
 *.sqlite
